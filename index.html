@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Planning Étudiant — Automne</title>
+  <!-- React + ReactDOM (UMD) -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <meta name="color-scheme" content="light dark">
+</head>
+<body class="bg-neutral-100">
+  <div id="root"></div>
+
+  <script type="text/javascript">
+    const { useState, useEffect, useMemo } = React;
+
+    function App() {
+      // Hook localStorage (données restent dans le navigateur de chaque visiteur)
+      function useLocalStorage(key, initial) {
+        const isBrowser = typeof window !== "undefined";
+        const [value, setValue] = useState(() => {
+          if (!isBrowser) return initial;
+          try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : initial; } catch { return initial; }
+        });
+        useEffect(() => {
+          if (!isBrowser) return;
+          try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+        }, [key, value]);
+        return [value, setValue];
+      }
+
+      // Constantes anonymes
+      const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
+      const START_MINUTES = 8 * 60, END_MINUTES = 19 * 60, STEP = 30;
+
+      // Exemples de cours génériques (aucune donnée perso)
+      const DEFAULT_COURSES = [
+        { code: "MAT2000",  name: "Mathématiques appliquées",          color: "#cfe3ff" },
+        { code: "PHY2100",  name: "Physique avancée",                  color: "#ffe0d3" },
+        { code: "INF2200",  name: "Programmation",                     color: "#c7e6c5" },
+        { code: "STA2300",  name: "Probabilités et statistiques",      color: "#ffe9b5" },
+        { code: "PRO2900",  name: "Projet intégrateur",                color: "#dadcff" },
+        { code: "HUM2400",  name: "Science et société",                color: "#f7d6ff" },
+      ];
+
+      const DEFAULT_EXAMS = [
+        { code: "MAT2000", day: 10 },
+        { code: "STA2300", day: 12 },
+        { code: "PHY2100", day: 16 },
+        { code: "INF2200", day: null },
+        { code: "PRO2900", day: null },
+        { code: "HUM2400", day: null },
+      ];
+
+      // Utils
+      const uid = () => `id_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,8)}`;
+      const hm  = (h, m) => h * 60 + m;
+      const blk = (day, start, end, code, tag = "Cours") => ({ id: uid(), day, start, end, code, tag });
+      const minutesToLabel = (min) => `${String(Math.floor(min/60)).padStart(2,"0")}:${String(min%60).padStart(2,"0")}`;
+
+      function findConflicts(blocks) {
+        const res = [];
+        for (const day of DAYS) {
+          const list = blocks.filter(b => b.day === day).sort((a,b)=>a.start-b.start);
+          for (let i=0;i<list.length;i++) {
+            for (let j=i+1;j<list.length;j++) {
+              const a = list[i], b = list[j];
+              const start = Math.max(a.start, b.start);
+              const end   = Math.min(a.end, b.end);
+              if (end > start) res.push({ day, start, end, a, b, overlap: end - start });
+            }
+          }
+        }
+        return res;
+      }
+
+      // Seed neutre
+      const SEEDED_BLOCKS = [
+        blk("Lundi",    hm(9,0),  hm(11,0),  "MAT2000",  "Cours"),
+        blk("Mardi",    hm(10,0), hm(12,0),  "INF2200",  "TP"),
+        blk("Jeudi",    hm(13,0), hm(15,0),  "STA2300",  "Cours"),
+      ];
+
+      // State (clés anonymes)
+      const [courses, setCourses] = useLocalStorage("plan:auto:courses", DEFAULT_COURSES);
+      const [blocks,  setBlocks ] = useLocalStorage("plan:auto:blocks",  SEEDED_BLOCKS);
+      const [exams,   setExams  ] = useLocalStorage("plan:auto:exams",   DEFAULT_EXAMS);
+      const [filter, setFilter] = useState("");
+      const [showForm, setShowForm] = useState(false);
+      const [editing, setEditing] = useState(null);
+      const [showTests, setShowTests] = useState(false);
+
+      const courseMap = useMemo(() => Object.fromEntries(courses.map(c => [c.code, c])), [courses]);
+      const conflicts = useMemo(() => findConflicts(blocks), [blocks]);
+      const filteredBlocks = filter ? blocks.filter(b => b.code === filter) : blocks;
+
+      // CRUD
+      function onAddBlock(b) { setBlocks(prev => [...prev, { ...b, id: uid() }]); setShowForm(false); }
+      const removeBlock = (id) => setBlocks(prev => prev.filter(b => b.id !== id));
+      const updateBlock = (id, patch) => setBlocks(prev => prev.map(b => b.id === id ? { ...b, ...patch } : b));
+      const updateExam  = (code, day) => setExams(prev => prev.map(e => e.code === code ? { ...e, day } : e));
+
+      function addCourse() {
+        const code = prompt("Code du cours (ex: MAT2000)"); if (!code) return;
+        const name = prompt("Nom du cours") || code;
+        const color = prompt("Couleur hex (ex: #aabbcc)", "#ddeeff") || "#ddeeff";
+        setCourses(prev => [...prev, { code, name, color }]);
+      }
+      function removeCourse(code) {
+        if (!confirm(`Supprimer ${code} (et ses blocs/examens) ?`)) return;
+        setCourses(prev => prev.filter(c => c.code !== code));
+        setBlocks(prev => prev.filter(b => b.code !== code));
+        setExams(prev => prev.filter(e => e.code !== code));
+      }
+
+      function exportJSON() {
+        const payload = JSON.stringify({ version: 1, courses, blocks, exams }, null, 2);
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob); const a = document.createElement("a");
+        a.href = url; a.download = "planning-etudiant.json"; a.click(); URL.revokeObjectURL(url);
+      }
+      function importJSON(ev) {
+        const f = ev.target.files?.[0]; if (!f) return; const reader = new FileReader();
+        reader.onload = () => { 
+          try {
+            const data = JSON.parse(reader.result);
+            if (data.courses && Array.isArray(data.courses)) setCourses(data.courses);
+            if (data.blocks  && Array.isArray(data.blocks))  setBlocks(data.blocks.map(b => ({ id: b.id || uid(), ...b })));
+            if (data.exams   && Array.isArray(data.exams))   setExams(data.exams);
+            alert("Import réussi ! (les données restent locales à ce navigateur)");
+          } catch { alert("Fichier invalide"); }
+        };
+        reader.readAsText(f);
+        ev.target.value = "";
+      }
+
+      return (
+        <div className="min-h-screen bg-neutral-50">
+          <header className="sticky top-0 z-40 backdrop-blur bg-white/70 border-b">
+            <div className="max-w-7xl mx-auto px-4 py-3 flex items-center gap-3">
+              <h1 className="text-xl sm:text-2xl font-semibold">Planning Étudiant — Automne</h1>
+              <span className="text-xs sm:text-sm text-neutral-500 border rounded-full px-2 py-1">
+                Les ajouts sont enregistrés <b>localement</b> dans ce navigateur (localStorage).
+              </span>
+              <div className="ml-auto flex items-center gap-2">
+                <select aria-label="Filtrer par cours" className="border rounded-xl px-3 py-1.5" value={filter} onChange={e=>setFilter(e.target.value)}>
+                  <option value="">Tous les cours</option>
+                  {courses.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
+                </select>
+                <button onClick={()=>setShowForm(true)} className="px-3 py-1.5 rounded-xl shadow bg-black text-white">Ajouter un bloc</button>
+                <label className="px-3 py-1.5 rounded-xl shadow bg-white border cursor-pointer" title="Importer depuis un fichier JSON">
+                  Importer JSON
+                  <input aria-label="Importer JSON" type="file" accept="application/json" className="hidden" onChange={importJSON}/>
+                </label>
+                <button onClick={exportJSON} className="px-3 py-1.5 rounded-xl shadow bg-white border" title="Exporter au format JSON">Exporter</button>
+                <button onClick={()=>setShowTests(s=>!s)} className="px-3 py-1.5 rounded-xl shadow bg-white border">Tests</button>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-7xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-4 gap-4">
+            <section className="lg:col-span-3">
+              <ScheduleGrid
+                days={DAYS} start={START_MINUTES} end={END_MINUTES} step={STEP}
+                blocks={filteredBlocks} courses={courseMap} onRemove={removeBlock} onEdit={setEditing}
+                minutesToLabel={minutesToLabel}
+              />
+
+              {/* Conflits */}
+              {conflicts.length > 0 && (
+                <div className="mt-4 p-4 rounded-2xl bg-amber-50 border border-amber-200">
+                  <p className="font-medium mb-1">Conflits détectés</p>
+                  <ul className="list-disc pl-5 text-sm">
+                    {conflicts.map((c, i) => (
+                      <li key={i}>
+                        {c.day} {minutesToLabel(c.start)}–{minutesToLabel(c.end)} 
+                        {" · "} {c.a.code} ↔ {c.b.code} 
+                        {" · "} chevauchement {c.overlap} min
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+
+            {/* Sidebar */}
+            <aside className="lg:col-span-1 space-y-4">
+              <LegendPanel courses={courses} onAdd={addCourse} onRemove={removeCourse} />
+              <ExamPanel exams={exams} courses={courseMap} onUpdate={updateExam} />
+              <RevisionHelper exams={exams} />
+              {showTests && <TestPanel runTests={()=>runTests({ minutesToLabel, hm, blk, findConflicts })} />}
+            </aside>
+          </main>
+
+          {/* Modals */}
+          {showForm && (
+            <Modal onClose={()=>setShowForm(false)}>
+              <AddBlockForm days={DAYS} step={STEP} courses={courses} onSubmit={onAddBlock} />
+            </Modal>
+          )}
+          {editing && (
+            <Modal onClose={()=>setEditing(null)}>
+              <EditBlockForm days={DAYS} step={STEP} courses={courses} block={editing}
+                onSubmit={(patch)=>{ updateBlock(editing.id, patch); setEditing(null); }}
+                onDelete={()=>{ removeBlock(editing.id); setEditing(null); }} />
+            </Modal>
+          )}
+
+          <footer className="max-w-7xl mx-auto px-4 pb-10 text-center text-sm text-neutral-500">
+            <p className="mt-6">Planning — Exemple public sans données personnelles</p>
+          </footer>
+        </div>
+      );
+    }
+
+    /* ======= Sous-composants ======= */
+    function ScheduleGrid({ days, start, end, step, blocks, courses, onRemove, onEdit, minutesToLabel }) {
+      const rows = []; for (let m = start; m <= end; m += step) rows.push(m);
+      const perDay = useMemo(() => {
+        const map = Object.fromEntries(days.map(d => [d, []]));
+        blocks.forEach(b => map[b.day]?.push(b));
+        Object.values(map).forEach(list => list.sort((a,b)=>a.start-b.start));
+        return map;
+      }, [blocks, days]);
+
+      return (
+        <div className="rounded-2xl border bg-white shadow-sm overflow-hidden">
+          {/* En-têtes */}
+          <div className="grid" style={{ gridTemplateColumns: `100px 1fr` }}>
+            <div className="bg-neutral-50 border-b p-2 text-sm font-medium">Heure</div>
+            <div className="bg-neutral-50 border-b p-0">
+              <div className="grid" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
+                {days.map(d => (
+                  <div key={d} className="p-2 text-sm font-medium text-center border-l first:border-l-0">{d}</div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Corps : colonne heures + zone jours */}
+          <div className="grid" style={{ gridTemplateColumns: `100px 1fr` }}>
+            {/* Colonne heures */}
+            <div>
+              {rows.map((m, i) => (
+                <div key={i} className="border-t px-2 py-1 text-xs text-neutral-500">
+                  {minutesToLabel(m)}
+                </div>
+              ))}
+            </div>
+
+            {/* Zone jours (relative pour overlay) */}
+            <div className="relative">
+              {/* Quadrillage des jours */}
+              {rows.map((_, i) => (
+                <div key={i} className="grid items-stretch" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
+                  {days.map((_, j) => (<div key={j} className="border-t h-10" />))}
+                </div>
+              ))}
+
+              {/* Overlay des blocs */}
+              {days.map((day, colIndex) => (
+                <div key={day} className="absolute inset-y-0" style={{
+                  left: `${(colIndex * 100) / days.length}%`,
+                  width: `${100 / days.length}%`,
+                  pointerEvents: "none",
+                }}>
+                  {(perDay[day] || []).map(b => (
+                    <TimeBlock key={b.id} block={b} color={courses[b.code]?.color}
+                      start={start} end={end} onRemove={onRemove} onEdit={onEdit} minutesToLabel={minutesToLabel} />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function TimeBlock({ block, color = "#ddd", start, end, onRemove, onEdit, minutesToLabel }) {
+      const top    = ((block.start - start) / (end - start)) * 100;
+      const height = ((block.end   - block.start) / (end - start)) * 100;
+      return (
+        <div className="absolute left-2 right-2 rounded-2xl shadow-md p-2 text-sm border border-black/5 cursor-pointer"
+          style={{ top: `${top}%`, height: `${height}%`, backgroundColor: color, pointerEvents: "auto" }}
+          title="Cliquer pour modifier • Corbeille pour supprimer" onClick={() => onEdit && onEdit(block)}>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="font-medium leading-5">{block.code}</p>
+              <p className="text-xs opacity-80">{block.tag}</p>
+            </div>
+            <button aria-label={`Supprimer ${block.code}`} onClick={(e)=>{ e.stopPropagation(); onRemove(block.id); }}
+              className="opacity-70 hover:opacity-100" title="Supprimer">🗑️</button>
+          </div>
+          <div className="mt-1 text-xs opacity-80">⏰ {minutesToLabel(block.start)}–{minutesToLabel(block.end)}</div>
+        </div>
+      );
+    }
+
+    function LegendPanel({ courses, onAdd, onRemove }) {
+      return (
+        <div className="bg-white rounded-2xl border shadow-sm p-4">
+          <div className="flex items-center justify-between mb-2">
+            <h2 className="font-semibold">Légende</h2>
+            <button onClick={onAdd} className="text-sm px-2 py-1 rounded-lg border">Ajouter</button>
+          </div>
+          <ul className="space-y-2">
+            {courses.map(c => (
+              <li key={c.code} className="flex items-center gap-2">
+                <span className="inline-block w-4 h-4 rounded" style={{ backgroundColor: c.color }} />
+                <div className="flex-1">
+                  <p className="text-sm font-medium">{c.code}</p>
+                  <p className="text-xs text-neutral-600">{c.name}</p>
+                </div>
+                <button aria-label={`Supprimer ${c.code}`} onClick={()=>onRemove(c.code)}
+                  className="text-neutral-500 hover:text-red-600" title="Supprimer">🗑️</button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    }
+
+    function ExamPanel({ exams, courses, onUpdate }) {
+      return (
+        <div className="bg-white rounded-2xl border shadow-sm p-4">
+          <h2 className="font-semibold mb-3">Examens finaux (décembre)</h2>
+          <div className="space-y-2">
+            {exams.map(e => (
+              <div key={e.code} className="flex items-center gap-2">
+                <span className="inline-block w-3 h-3 rounded" style={{ backgroundColor: courses[e.code]?.color || "#ddd" }} />
+                <div className="flex-1 text-sm font-medium">{e.code}</div>
+                <input type="number" min="1" max="31" value={e.day ?? ""}
+                  onChange={ev=>onUpdate(e.code, ev.target.value ? Number(ev.target.value) : null)}
+                  className="w-20 border rounded-lg px-2 py-1 text-sm" placeholder="--"/>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-neutral-500">Astuce : ajoute des créneaux de révision ciblés avec « Ajouter un bloc ».</p>
+        </div>
+      );
+    }
+
+    function RevisionHelper({ exams }) {
+      const suggestions = useMemo(() => {
+        return exams.filter(e => e.day)
+          .flatMap(e => [7,3,1].map(d => ({ day: e.day - d, delta: d }))
+          .filter(x => x.day >= 1 && x.day <= 31)
+          .map(x => ({ code: e.code, when: `${x.day} déc. (J-${x.delta})` })));
+      }, [exams]);
+
+      return (
+        <div className="bg-white rounded-2xl border shadow-sm p-4">
+          <h2 className="font-semibold mb-2">Révisions suggérées</h2>
+          {suggestions.length === 0 ? (
+            <p className="text-sm text-neutral-600">Renseigne d'abord tes dates d'examens.</p>
+          ) : (
+            <ul className="text-sm space-y-1">
+              {suggestions.map((s, i) => (<li key={i}>{s.code} → <span className="font-medium">{s.when}</span></li>))}
+            </ul>
+          )}
+        </div>
+      );
+    }
+
+    function Modal({ children, onClose }) {
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/30" onClick={onClose} />
+          <div className="relative w-full max-w-lg bg-white rounded-2xl p-4 shadow-xl transition-all">{children}</div>
+        </div>
+      );
+    }
+
+    function AddBlockForm({ days, step, courses, onSubmit }) {
+      const [day, setDay] = useState(days[0]);
+      const [code, setCode] = useState(courses[0]?.code || "");
+      const [startH, setStartH] = useState(9);
+      const [startM, setStartM] = useState(0);
+      const [endH, setEndH] = useState(11);
+      const [endM, setEndM] = useState(0);
+      const [tag, setTag] = useState("Cours");
+
+      function submit(e) {
+        e.preventDefault();
+        const start = (Number(startH) * 60) + Number(startM);
+        const end   = (Number(endH)   * 60) + Number(endM);
+        if (end <= start) return alert("L'heure de fin doit être après le début.");
+        onSubmit({ day, code, start, end, tag });
+      }
+
+      return (
+        <form onSubmit={submit} className="space-y-3">
+          <h3 className="text-lg font-semibold">Ajouter un bloc</h3>
+          <BlockFormFields {...{ days, step, day, setDay, code, setCode, startH, setStartH, startM, setStartM, endH, setEndH, endM, setEndM, tag, setTag, courses }} />
+          <div className="flex justify-end gap-2"><button type="submit" className="px-4 py-2 rounded-xl bg-black text-white">Ajouter</button></div>
+        </form>
+      );
+    }
+
+    function EditBlockForm({ days, step, courses, block, onSubmit, onDelete }) {
+      const [day, setDay]   = useState(block.day);
+      const [code, setCode] = useState(block.code);
+      const [startH, setStartH] = useState(Math.floor(block.start/60));
+      const [startM, setStartM] = useState(block.start%60);
+      const [endH, setEndH]     = useState(Math.floor(block.end/60));
+      const [endM, setEndM]     = useState(block.end%60);
+      const [tag, setTag]       = useState(block.tag || "Cours");
+
+      function submit(e) {
+        e.preventDefault();
+        const start = (Number(startH) * 60) + Number(startM);
+        const end   = (Number(endH)   * 60) + Number(endM);
+        if (end <= start) return alert("L'heure de fin doit être après le début.");
+        onSubmit({ day, code, start, end, tag });
+      }
+
+      return (
+        <form onSubmit={submit} className="space-y-3">
+          <h3 className="text-lg font-semibold">Modifier le bloc</h3>
+          <BlockFormFields {...{ days, step, day, setDay, code, setCode, startH, setStartH, startM, setStartM, endH, setEndH, endM, setEndM, tag, setTag, courses }} />
+          <div className="flex justify-between">
+            <button type="button" onClick={onDelete} className="px-3 py-2 rounded-xl border">Supprimer</button>
+            <button type="submit" className="px-4 py-2 rounded-xl bg-black text-white">Enregistrer</button>
+          </div>
+        </form>
+      );
+    }
+
+    function BlockFormFields({ days, step, day, setDay, code, setCode, startH, setStartH, startM, setStartM, endH, setEndH, endM, setEndM, tag, setTag, courses }) {
+      return (
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-xs mb-1">Jour</label>
+            <select value={day} onChange={e=>setDay(e.target.value)} className="w-full border rounded-xl px-3 py-2">
+              {days.map(d => <option key={d} value={d}>{d}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs mb-1">Cours</label>
+            <select value={code} onChange={e=>setCode(e.target.value)} className="w-full border rounded-xl px-3 py-2">
+              {courses.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs mb-1">Début</label>
+            <div className="flex gap-2">
+              <input type="number" value={startH} onChange={e=>setStartH(e.target.value)} min="6" max="21" className="w-20 border rounded-xl px-3 py-2"/>
+              <input type="number" value={startM} onChange={e=>setStartM(e.target.value)} min="0" max="59" step={step} className="w-20 border rounded-xl px-3 py-2"/>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs mb-1">Fin</label>
+            <div className="flex gap-2">
+              <input type="number" value={endH} onChange={e=>setEndH(e.target.value)} min="6" max="21" className="w-20 border rounded-xl px-3 py-2"/>
+              <input type="number" value={endM} onChange={e=>setEndM(e.target.value)} min="0" max="59" step={step} className="w-20 border rounded-xl px-3 py-2"/>
+            </div>
+          </div>
+          <div className="col-span-2">
+            <label className="block text-xs mb-1">Type</label>
+            <input value={tag} onChange={e=>setTag(e.target.value)} className="w-full border rounded-xl px-3 py-2"/>
+          </div>
+        </div>
+      );
+    }
+
+    // Tests très simples (facultatif)
+    function TestPanel({ runTests }) {
+      const [results] = useState(() => runTests());
+      return (
+        <div className="bg-white rounded-2xl border shadow-sm p-4">
+          <h2 className="font-semibold mb-2">Tests</h2>
+          <ul className="text-sm space-y-1">
+            {results.map((r, i) => (
+              <li key={i} className={r.pass ? "text-green-700" : "text-red-700"}>
+                {r.pass ? "✓" : "✗"} {r.name}{!r.pass && r.msg ? ` — ${r.msg}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      );
+    }
+
+    function runTests(api) {
+      const { minutesToLabel, hm, blk, findConflicts } = api;
+      const out = [];
+      out.push({ name: "minutesToLabel 9:05", pass: minutesToLabel(9*60+5) === "09:05" });
+      out.push({ name: "minutesToLabel 14:30", pass: minutesToLabel(14*60+30) === "14:30" });
+      const A = blk("Lundi", hm(9,0), hm(10,0), "T1");
+      const B = blk("Lundi", hm(9,30), hm(10,30), "T2");
+      const C = blk("Lundi", hm(10,30), hm(11,0), "T3");
+      const conf = findConflicts([A,B,C]);
+      out.push({ name: "findConflicts overlap count", pass: conf.length === 1 });
+      return out;
+    }
+
+    // Mount
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(React.createElement(App));
+  </script>
+</body>
+</html>
